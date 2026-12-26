@@ -45,6 +45,19 @@ def image_part(path: pathlib.Path, reference_type: str | None = None) -> dict:
   return part
 
 
+def output_path(out: pathlib.Path, mode: str, mime: str, taken: set[pathlib.Path]) -> pathlib.Path:
+  """Picks where to write a returned image, never a path this run already wrote."""
+  base = out
+  if mode == "svg":
+    # The layered SVG comes with a flattened PNG preview: tell them apart by what they are.
+    base = out.with_suffix(".svg" if "svg" in mime else ".png")
+  dest, n = base, 1
+  while dest in taken:
+    n += 1
+    dest = base.with_stem(f"{base.stem}_{n}")
+  return dest
+
+
 def main() -> None:
   ap = argparse.ArgumentParser(description="Call gemini-nano-banana-3 via the Interactions API.")
   ap.add_argument("mode", choices=["generate", "transparent", "svg", "restyle", "upscale"])
@@ -137,7 +150,7 @@ def main() -> None:
       sys.exit(f"Request failed: {e}")
 
   args.out.parent.mkdir(parents=True, exist_ok=True)
-  wrote = []
+  wrote: list[pathlib.Path] = []
   for step in data.get("steps") or []:
     if not isinstance(step, dict) or step.get("type") != "model_output":
       continue
@@ -145,16 +158,15 @@ def main() -> None:
       if isinstance(item, dict) and item.get("type") == "image" and item.get("data"):
         mime = str(item.get("mime_type") or "image/png")
         raw = base64.b64decode(item["data"])
-        if args.mode == "svg":
-          dest = args.out.with_suffix(".svg" if "svg" in mime else ".png")
-        else:
-          dest = args.out if not wrote else args.out.with_stem(f"{args.out.stem}_{len(wrote)+1}")
+        dest = output_path(args.out, args.mode, mime, set(wrote))
         dest.write_bytes(raw)
-        wrote.append(str(dest))
+        wrote.append(dest)
 
   if not wrote:
     sys.exit("No image returned in response steps.")
-  print("\n".join(wrote))
+  if args.mode == "svg" and not any(path.suffix == ".svg" for path in wrote):
+    sys.exit(f"No SVG returned, only: {', '.join(map(str, wrote))}")
+  print("\n".join(map(str, wrote)))
 
 
 if __name__ == "__main__":
